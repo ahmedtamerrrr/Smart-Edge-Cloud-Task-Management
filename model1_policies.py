@@ -1,10 +1,12 @@
 """Model 1: discounted Value Iteration and model-free Q-learning.
 
 Run: python model1_policies.py
-No external packages needed. Edit Config to change practice parameters.
+No external packages needed. Config contains all instructor baseline parameters for Model 1.
+This file runs independently of Models 2 and 3.
 
 ASSUMPTIONS requiring instructor confirmation:
-* Infinite-horizon discounted reward, discount per uniformized step.
+* Infinite-horizon discounted reward, discount per uniformized step
+  (Model 1 baseline discount 0.9 is specified by the instructor).
 * r is a SATURATED cumulative count: min(total offloaded, r_max).
   Cloud remains available at r_max and its reward stops decreasing there.
 * Idle bonus uses pre-event occupancy and is per step; holding is per time.
@@ -20,20 +22,20 @@ ACTIONS = ("E", "C", "D")
 
 @dataclass(frozen=True)
 class Config:
-    capacity: int = 3
-    r_max: int = 20
+    capacity: int = 6
+    r_max: int = 5
     arrival_rate: float = 2.0
     service_rate: float = 3.0
-    edge_reward: float = 10.0
-    cloud_reward: float = 5.0
-    cloud_reduction: float = 0.5
+    edge_reward: float = 5.0
+    cloud_reward: float = 6.0
+    cloud_reduction: float = 2.5
     drop_cost: float = 3.0
-    overflow_cost: float = 20.0
-    wakeup_cost: float = 4.0
-    idle_bonus: float = 1.0
-    c1: float = 1.0
-    c2: float = 0.5
-    discount: float = 0.95
+    overflow_cost: float = 12.0
+    wakeup_cost: float = 2.0
+    idle_bonus: float = 0.5
+    c1: float = 0.8
+    c2: float = 0.2
+    discount: float = 0.9
     tolerance: float = 0.001  # The brief's 10e-4.
     training_steps: int = 2_000_000
     seed: int = 7
@@ -154,6 +156,7 @@ def main():
     env = Simulator(c)
     print("MODEL 1 | E=Edge, C=Cloud, D=Drop")
     print(f"K={c.capacity}, R_max={c.r_max}, discount={c.discount}")
+    print("Using instructor's Model 1 baseline parameters.")
     print("ASSUMPTION: cloud counter saturates at R_max; cloud remains available.")
     _, vi_policy, iterations = value_iteration(env)
     print(f"Value Iteration converged in {iterations} iterations.")

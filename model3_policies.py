@@ -1,6 +1,6 @@
 """Single-core, n-class hyperexponential Model 3.
 
-Keep model1_policies.py beside this file for the generic solvers.
+Standalone file: run independently; accepts arbitrary n >= 2.
 State (s,j,r): j=0 only when idle; otherwise j is the active class 1..n.
 As prescribed by the brief, draw the next queued task's class at service
 start. Waiting-task classes are not tracked. Arrivals behind a busy CPU
@@ -15,8 +15,88 @@ import argparse
 from dataclasses import dataclass
 import math
 
-from model1_policies import Config as BaseConfig
-from model1_policies import value_iteration, q_learning, evaluate_policy
+import random
+
+ACTIONS = ("E", "C", "D")
+
+@dataclass(frozen=True)
+class BaseConfig:
+    capacity: int = 6
+    r_max: int = 5
+    arrival_rate: float = 2.0
+    service_rate: float = 3.0
+    edge_reward: float = 5.0
+    cloud_reward: float = 6.0
+    cloud_reduction: float = 2.5
+    drop_cost: float = 3.0
+    overflow_cost: float = 12.0
+    wakeup_cost: float = 2.0
+    idle_bonus: float = 0.5
+    c1: float = 0.8
+    c2: float = 0.2
+    discount: float = 0.9
+    tolerance: float = 0.001  # The brief's 10e-4.
+    training_steps: int = 2_000_000
+    seed: int = 7
+
+
+def best_action(values):
+    return max(ACTIONS, key=values.__getitem__)
+
+
+def action_values(env, state, values):
+    return {a: sum(p*(reward + env.c.discount*values[nxt])
+                   for p, nxt, reward in env.transitions(state, a))
+            for a in ACTIONS}
+
+
+def value_iteration(env):
+    values = dict.fromkeys(env.states, 0.0)
+    for iteration in range(1, 100_001):
+        updated = {x: max(action_values(env, x, values).values()) for x in env.states}
+        delta = max(abs(updated[x]-values[x]) for x in env.states)
+        values = updated
+        if delta < env.c.tolerance:
+            policy = {x: best_action(action_values(env, x, values)) for x in env.states}
+            return values, policy, iteration
+    raise RuntimeError("Value Iteration did not converge")
+
+
+def q_learning(states, sample_step, discount, steps, seed):
+    """No access to rates, transition probabilities, or Value Iteration.
+
+    Exploring starts: sample a state/action uniformly for every update.
+    This deliberately trains rare states too; sample_step is a simulator.
+    Q(x,a) <- Q(x,a) + lr * [reward + discount*max Q(next,.) - Q(x,a)].
+    """
+    rng = random.Random(seed)
+    q = {x: dict.fromkeys(ACTIONS, 0.0) for x in states}
+    visits = {x: dict.fromkeys(ACTIONS, 0) for x in states}
+    for _ in range(steps):
+        state, action = rng.choice(states), rng.choice(ACTIONS)
+        nxt, reward = sample_step(state, action, rng)
+        visits[state][action] += 1
+        learning_rate = visits[state][action] ** -0.6
+        target = reward + discount*max(q[nxt].values())
+        q[state][action] += learning_rate*(target-q[state][action])
+    return q, {x: best_action(q[x]) for x in states}
+
+
+def evaluate_policy(env, policy):
+    """Calculate expected discounted values, without simulation noise."""
+    values = dict.fromkeys(env.states, 0.0)
+    for _ in range(100_000):
+        updated = {x: sum(p*(reward+env.c.discount*values[nxt])
+                          for p, nxt, reward in env.transitions(x, policy[x]))
+                   for x in env.states}
+        delta = max(abs(updated[x]-values[x]) for x in env.states)
+        values = updated
+        if delta < 1e-9:
+            return values
+    raise RuntimeError("Policy evaluation did not converge")
+
+
+
 
 
 @dataclass(frozen=True)
@@ -24,7 +104,7 @@ class Config(BaseConfig):
     n: int = 2
     alpha: tuple = (0.7, 0.3)  # Class probabilities; sum must be 1.
     mu: tuple = (4.0, 1.0)  # Service rates, NOT service durations.
-    training_steps: int = 4_000_000
+    training_steps: int = 80_000_000
     # Inherited scalar service_rate is unused: use mu instead.
 
 
@@ -125,16 +205,17 @@ def print_policy(title, policy, c):
 
 
 def main():
+    defaults = Config()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--n", type=int, default=2)
-    parser.add_argument("--alpha", type=float, nargs="+", default=[0.7, 0.3])
-    parser.add_argument("--mu", type=float, nargs="+", default=[4.0, 1.0])
-    parser.add_argument("--capacity", type=int, default=3)
-    parser.add_argument("--r-max", type=int, default=20)
-    parser.add_argument("--arrival-rate", type=float, default=2.0)
-    parser.add_argument("--steps", type=int, default=4_000_000)
-    parser.add_argument("--discount", type=float, default=0.95)
-    parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--n", type=int, default=defaults.n)
+    parser.add_argument("--alpha", type=float, nargs="+", default=defaults.alpha)
+    parser.add_argument("--mu", type=float, nargs="+", default=defaults.mu)
+    parser.add_argument("--capacity", type=int, default=defaults.capacity)
+    parser.add_argument("--r-max", type=int, default=defaults.r_max)
+    parser.add_argument("--arrival-rate", type=float, default=defaults.arrival_rate)
+    parser.add_argument("--steps", type=int, default=defaults.training_steps)
+    parser.add_argument("--discount", type=float, default=defaults.discount)
+    parser.add_argument("--seed", type=int, default=defaults.seed)
     args = parser.parse_args()
     c = Config(n=args.n, alpha=tuple(args.alpha), mu=tuple(args.mu),
                capacity=args.capacity, r_max=args.r_max, arrival_rate=args.arrival_rate,
