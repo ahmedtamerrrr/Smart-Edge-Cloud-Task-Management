@@ -1,6 +1,6 @@
 """Single-core, n-class hyperexponential Model 3.
 
-Standalone file: run independently; accepts arbitrary n >= 2.
+Uses project_support.py; run independently of the other models; accepts arbitrary n >= 2.
 State (s,j,r): j=0 only when idle; otherwise j is the active class 1..n.
 As prescribed by the brief, draw the next queued task's class at service
 start. Waiting-task classes are not tracked. Arrivals behind a busy CPU
@@ -11,11 +11,10 @@ per-step idle bonus, and per-time holding cost divided by gamma.
 No multi-core operating penalty: this model has ONE processor.
 """
 
-import argparse
 from dataclasses import dataclass
-import math
 
 import random
+from project_support import validate_config, run_model
 
 ACTIONS = ("E", "C", "D")
 
@@ -82,18 +81,6 @@ def q_learning(states, sample_step, discount, steps, seed):
     return q, {x: best_action(q[x]) for x in states}
 
 
-def evaluate_policy(env, policy):
-    """Calculate expected discounted values, without simulation noise."""
-    values = dict.fromkeys(env.states, 0.0)
-    for _ in range(100_000):
-        updated = {x: sum(p*(reward+env.c.discount*values[nxt])
-                          for p, nxt, reward in env.transitions(x, policy[x]))
-                   for x in env.states}
-        delta = max(abs(updated[x]-values[x]) for x in env.states)
-        values = updated
-        if delta < 1e-9:
-            return values
-    raise RuntimeError("Policy evaluation did not converge")
 
 
 
@@ -102,9 +89,9 @@ def evaluate_policy(env, policy):
 @dataclass(frozen=True)
 class Config(BaseConfig):
     n: int = 2
-    alpha: tuple = (0.7, 0.3)  # Class probabilities; sum must be 1.
+    alpha: tuple = (0.8, 0.2)  # Class probabilities; sum must be 1.
     mu: tuple = (4.0, 1.0)  # Service rates, NOT service durations.
-    training_steps: int = 80_000_000
+    training_steps: int = 60_000_000
     # Inherited scalar service_rate is unused: use mu instead.
 
 
@@ -112,24 +99,7 @@ class Simulator:
     def __init__(self, config):
         self.c = config
         c = config
-        if not isinstance(c.n, int) or c.n < 2:
-            raise ValueError("n must be an integer >= 2")
-        if len(c.alpha) != c.n or len(c.mu) != c.n:
-            raise ValueError("alpha and mu must each contain exactly n values")
-        if any(not math.isfinite(p) or p < 0 for p in c.alpha):
-            raise ValueError("Class probabilities must be finite and nonnegative")
-        if not math.isclose(sum(c.alpha), 1.0, abs_tol=1e-9, rel_tol=0):
-            raise ValueError("Class probabilities must sum to 1")
-        if any(not math.isfinite(rate) or rate <= 0 for rate in c.mu):
-            raise ValueError("Each service rate must be finite and positive")
-        if not isinstance(c.capacity, int) or c.capacity < 1:
-            raise ValueError("capacity must be an integer >= 1")
-        if not isinstance(c.r_max, int) or c.r_max < 0:
-            raise ValueError("r_max must be a nonnegative integer")
-        if not math.isfinite(c.arrival_rate) or c.arrival_rate <= 0:
-            raise ValueError("arrival_rate must be finite and positive")
-        if not 0 < c.discount < 1 or c.tolerance <= 0 or c.training_steps < 1:
-            raise ValueError("Require 0<discount<1, tolerance>0, training_steps>=1")
+        validate_config(c, multiclass=True)
         self.rate = c.arrival_rate + max(c.mu)
         self.pa = c.arrival_rate / self.rate
         self.states = [(0, 0, r) for r in range(c.r_max+1)] + [
@@ -205,45 +175,7 @@ def print_policy(title, policy, c):
 
 
 def main():
-    defaults = Config()
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--n", type=int, default=defaults.n)
-    parser.add_argument("--alpha", type=float, nargs="+", default=defaults.alpha)
-    parser.add_argument("--mu", type=float, nargs="+", default=defaults.mu)
-    parser.add_argument("--capacity", type=int, default=defaults.capacity)
-    parser.add_argument("--r-max", type=int, default=defaults.r_max)
-    parser.add_argument("--arrival-rate", type=float, default=defaults.arrival_rate)
-    parser.add_argument("--steps", type=int, default=defaults.training_steps)
-    parser.add_argument("--discount", type=float, default=defaults.discount)
-    parser.add_argument("--seed", type=int, default=defaults.seed)
-    args = parser.parse_args()
-    c = Config(n=args.n, alpha=tuple(args.alpha), mu=tuple(args.mu),
-               capacity=args.capacity, r_max=args.r_max, arrival_rate=args.arrival_rate,
-               training_steps=args.steps, discount=args.discount, seed=args.seed)
-    try:
-        env = Simulator(c)
-    except ValueError as error:
-        parser.error(str(error))
-    print("MODEL 3 | ONE processor | E=Edge C=Cloud D=Drop", flush=True)
-    print(f"n={c.n}, K={c.capacity}, R_max={c.r_max}, states={len(env.states)}")
-    for j, (p, mu) in enumerate(zip(c.alpha, c.mu), 1):
-        print(f"Class {j}: probability={p:g}, service rate={mu:g}, mean duration={1/mu:g}")
-    print(f"Uniformization rate = arrival + max(mu) = {env.rate:g}")
-    print("Assumptions: saturated cumulative r; per-step discount; class drawn at service start.")
-    _, vi_policy, iterations = value_iteration(env)
-    print(f"Value Iteration converged in {iterations} iterations.", flush=True)
-    print(f"Training Q-learning on {c.training_steps:,} samples...", flush=True)
-    _, q_policy = q_learning(env.states, env.step, c.discount, c.training_steps, c.seed)
-    print_policy("Value Iteration policy", vi_policy, c)
-    print_policy("Q-learning policy (approximate)", q_policy, c)
-    vi_values, q_values = evaluate_policy(env, vi_policy), evaluate_policy(env, q_policy)
-    initial = (0, 0, 0)
-    agreement = sum(vi_policy[x] == q_policy[x] for x in env.states)
-    print(f"\nPolicy agreement: {agreement}/{len(env.states)} states")
-    print(f"Expected discounted score from idle: VI={vi_values[initial]:.4f}, Q={q_values[initial]:.4f}")
-    print(f"Worst state value loss: {max(vi_values[x]-q_values[x] for x in env.states):.4f}")
-    print("Finite Q-learning training does not guarantee the optimal policy.")
-    print("Cross-model physical-time comparisons require consistent discount/reward time conventions.")
+    run_model(globals(), 3)
 
 
 if __name__ == "__main__":

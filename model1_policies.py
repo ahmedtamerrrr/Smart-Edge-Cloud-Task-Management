@@ -2,11 +2,10 @@
 
 Run: python model1_policies.py
 No external packages needed. Config contains all instructor baseline parameters for Model 1.
-This file runs independently of Models 2 and 3.
+Run with project_support.py in the same directory; no other model is imported.
 
-ASSUMPTIONS requiring instructor confirmation:
-* Infinite-horizon discounted reward, discount per uniformized step
-  (Model 1 baseline discount 0.9 is specified by the instructor).
+Conventions (cloud-cap behavior is not explicitly defined by the brief):
+* Discount is per uniformized step; baseline 0.9 is instructor-provided.
 * r is a SATURATED cumulative count: min(total offloaded, r_max).
   Cloud remains available at r_max and its reward stops decreasing there.
 * Idle bonus uses pre-event occupancy and is per step; holding is per time.
@@ -16,6 +15,7 @@ Departures/dummy events ignore it and receive no admission reward.
 
 from dataclasses import dataclass
 import random
+from project_support import validate_config, run_model
 
 ACTIONS = ("E", "C", "D")
 
@@ -44,9 +44,7 @@ class Config:
 class Simulator:
     def __init__(self, config):
         self.c = config
-        assert config.capacity >= 1 and config.r_max >= 0
-        assert config.arrival_rate > 0 and config.service_rate > 0
-        assert 0 < config.discount < 1 and config.tolerance > 0
+        validate_config(config)
         self.states = [(s, r) for s in range(config.capacity + 1)
                        for r in range(config.r_max + 1)]
         self.rate = config.arrival_rate + config.service_rate
@@ -130,18 +128,6 @@ def q_learning(states, sample_step, discount, steps, seed):
     return q, {x: best_action(q[x]) for x in states}
 
 
-def evaluate_policy(env, policy):
-    """Calculate expected discounted values, without simulation noise."""
-    values = dict.fromkeys(env.states, 0.0)
-    for _ in range(100_000):
-        updated = {x: sum(p*(reward+env.c.discount*values[nxt])
-                          for p, nxt, reward in env.transitions(x, policy[x]))
-                   for x in env.states}
-        delta = max(abs(updated[x]-values[x]) for x in env.states)
-        values = updated
-        if delta < 1e-9:
-            return values
-    raise RuntimeError("Policy evaluation did not converge")
 
 
 def print_policy(title, policy, c):
@@ -152,25 +138,7 @@ def print_policy(title, policy, c):
 
 
 def main():
-    c = Config()
-    env = Simulator(c)
-    print("MODEL 1 | E=Edge, C=Cloud, D=Drop")
-    print(f"K={c.capacity}, R_max={c.r_max}, discount={c.discount}")
-    print("Using instructor's Model 1 baseline parameters.")
-    print("ASSUMPTION: cloud counter saturates at R_max; cloud remains available.")
-    _, vi_policy, iterations = value_iteration(env)
-    print(f"Value Iteration converged in {iterations} iterations.")
-    print(f"Training Q-learning with {c.training_steps:,} sampled experiences...")
-    _, q_policy = q_learning(env.states, env.step, c.discount, c.training_steps, c.seed)
-    print_policy("Value Iteration policy (numerical optimum for this model)", vi_policy, c)
-    print_policy("Q-learning policy (learned approximation)", q_policy, c)
-    agreement = sum(vi_policy[x] == q_policy[x] for x in env.states)
-    vi_values = evaluate_policy(env, vi_policy)
-    q_values = evaluate_policy(env, q_policy)
-    print(f"\nPolicy agreement: {agreement}/{len(env.states)} states")
-    print(f"Expected discounted score from (0,0): VI={vi_values[0,0]:.4f}, Q={q_values[0,0]:.4f}")
-    print(f"Worst state value loss of learned policy: {max(vi_values[x]-q_values[x] for x in env.states):.4f}")
-    print("Q-learning is approximate; agreement is not guaranteed after finite training.")
+    run_model(globals(), 1)
 
 
 if __name__ == "__main__":

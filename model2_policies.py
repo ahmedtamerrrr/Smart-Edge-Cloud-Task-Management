@@ -1,7 +1,7 @@
 """Model 2: m identical cores sharing one finite-capacity edge queue.
 
 Run: python model2_policies.py
-Standalone file: run independently; shared Model 1 baseline values are below; core-specific values are practice settings.
+Uses project_support.py; run independently of the other models; shared Model 1 baseline values are below; core-specific values are practice settings.
 All rewards and the capped-r / discounted-objective assumptions carry over.
 Core energy is per uniformized step as specified in the project brief.
 Wake-up is charged only for admission into a completely empty system.
@@ -10,6 +10,7 @@ Wake-up is charged only for admission into a completely empty system.
 from dataclasses import dataclass
 
 import random
+from project_support import validate_config, run_model
 
 ACTIONS = ("E", "C", "D")
 
@@ -37,9 +38,7 @@ class SingleCoreConfig:
 class SingleCoreSimulator:
     def __init__(self, config):
         self.c = config
-        assert config.capacity >= 1 and config.r_max >= 0
-        assert config.arrival_rate > 0 and config.service_rate > 0
-        assert 0 < config.discount < 1 and config.tolerance > 0
+        validate_config(config)
         self.states = [(s, r) for s in range(config.capacity + 1)
                        for r in range(config.r_max + 1)]
         self.rate = config.arrival_rate + config.service_rate
@@ -123,18 +122,6 @@ def q_learning(states, sample_step, discount, steps, seed):
     return q, {x: best_action(q[x]) for x in states}
 
 
-def evaluate_policy(env, policy):
-    """Calculate expected discounted values, without simulation noise."""
-    values = dict.fromkeys(env.states, 0.0)
-    for _ in range(100_000):
-        updated = {x: sum(p*(reward+env.c.discount*values[nxt])
-                          for p, nxt, reward in env.transitions(x, policy[x]))
-                   for x in env.states}
-        delta = max(abs(updated[x]-values[x]) for x in env.states)
-        values = updated
-        if delta < 1e-9:
-            return values
-    raise RuntimeError("Policy evaluation did not converge")
 
 
 def print_policy(title, policy, c):
@@ -147,15 +134,11 @@ def print_policy(title, policy, c):
 @dataclass(frozen=True)
 class Config(SingleCoreConfig):
     cores: int = 2
-    core_cost: float = 0.5  # Practice cost per busy core per step.
+    core_cost: float = 0.5  # Unlisted in baseline sheet; reproduces its 42 reference decisions.
 
 
 class Simulator(SingleCoreSimulator):
     def __init__(self, config):
-        if not isinstance(config.cores, int) or not 1 <= config.cores <= config.capacity:
-            raise ValueError("cores must be an integer between 1 and capacity")
-        if config.core_cost < 0:
-            raise ValueError("core_cost must be nonnegative")
         super().__init__(config)
         self.rate = config.arrival_rate + config.cores * config.service_rate
         self.p_arrival = config.arrival_rate / self.rate
@@ -196,33 +179,7 @@ class Simulator(SingleCoreSimulator):
 
 
 def main():
-    c = Config()
-    env = Simulator(c)
-    print("MODEL 2 | E=Edge, C=Cloud, D=Drop")
-    print(f"K={c.capacity}, cores={c.cores}, service rate per core={c.service_rate}")
-    print(f"R_max={c.r_max}, discount per step={c.discount}, core cost per step={c.core_cost}")
-    print("ASSUMPTION: cloud counter saturates at R_max; cloud remains available.")
-    print(f"Uniformization rate = {env.rate:g}")
-    print("\nTasks | Busy cores | Arrival probability | Departure | Dummy")
-    for s in range(c.capacity+1):
-        pa, pd, dummy = env.probabilities((s, 0))
-        print(f"{s:5} | {env.busy_cores((s,0)):10} | {pa:19.3f} | {pd:9.3f} | {dummy:.3f}")
-
-    _, vi_policy, iterations = value_iteration(env)
-    print(f"\nValue Iteration converged in {iterations} iterations.")
-    print(f"Training Q-learning with {c.training_steps:,} samples...")
-    _, q_policy = q_learning(env.states, env.step, c.discount, c.training_steps, c.seed)
-    print_policy("Value Iteration policy", vi_policy, c)
-    print_policy("Q-learning policy (approximate)", q_policy, c)
-    vi_values = evaluate_policy(env, vi_policy)
-    q_values = evaluate_policy(env, q_policy)
-    same = sum(vi_policy[x] == q_policy[x] for x in env.states)
-    print(f"\nPolicy agreement: {same}/{len(env.states)} states")
-    print(f"Expected discounted score from (0,0): VI={vi_values[0,0]:.4f}, Q={q_values[0,0]:.4f}")
-    print(f"Worst state value loss of learned policy: {max(vi_values[x]-q_values[x] for x in env.states):.4f}")
-    print("Finite Q-learning training does not guarantee an optimal policy.")
-    print("Scores use a per-step discount; different uniformization rates change the time horizon.")
-    print("Compare physical-time performance across models only with a consistent time convention.")
+    run_model(globals(), 2)
 
 
 if __name__ == "__main__":
